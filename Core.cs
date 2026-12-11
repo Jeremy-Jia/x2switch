@@ -14,22 +14,30 @@ using System.Threading.Tasks;
 namespace X2Switch {
  public static class Json {
   static readonly object writeLock=new object();
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool MoveFileEx(string existing,string destination,int flags);
   public static string Write(object value) { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024 }.Serialize(value); }
   public static Dictionary<string,object> Read(string value) { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024 }.Deserialize<Dictionary<string,object>>(value); }
   public static string Text(IDictionary<string,object> d,string k) { return d.ContainsKey(k)&&d[k]!=null?Convert.ToString(d[k]):""; }
   public static Dictionary<string,object> Map(IDictionary<string,object> d,string k) { return d.ContainsKey(k)?d[k] as Dictionary<string,object>:null; }
   public static Dictionary<string,object> Load(string path) {
+   lock(writeLock){
    for(int attempt=0;;attempt++)try{
     using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
     using(var reader=new StreamReader(stream,Encoding.UTF8))return Read(reader.ReadToEnd());
-   }catch(IOException){if(attempt>=4)throw;System.Threading.Thread.Sleep(20);}
+   }catch(IOException){if(attempt>=19)throw;System.Threading.Thread.Sleep(20);}
+   }
   }
   public static void Save(string path,object value) {
    lock(writeLock){
    Directory.CreateDirectory(Path.GetDirectoryName(path));string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
    try {
     File.WriteAllText(tmp,Write(value),new UTF8Encoding(false));
-    for(int attempt=0;;attempt++)try{if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);break;}catch(IOException){if(attempt>=4)throw;System.Threading.Thread.Sleep(20);}
+    for(int attempt=0;;attempt++){
+     // Rename with replacement in one filesystem operation; ReplaceFile can expose a gap.
+     if(MoveFileEx(tmp,path,9))break;
+     int error=Marshal.GetLastWin32Error();if(attempt>=19)throw new IOException("Could not replace JSON state file.",new System.ComponentModel.Win32Exception(error));
+     System.Threading.Thread.Sleep(20);
+    }
    }finally{if(File.Exists(tmp))File.Delete(tmp);}
    }
   }

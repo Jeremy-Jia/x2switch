@@ -37,7 +37,7 @@ namespace X2Switch {
    SourceInitialized+=(s,e)=>{try{int dark=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,4);}catch{}};
    var root=new Grid();root.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(204)});root.ColumnDefinitions.Add(new ColumnDefinition());Content=root;
    var rail=new Border{Background=Brush("#191F18"),Padding=new Thickness(24,30,20,24)};root.Children.Add(rail);var side=new DockPanel();rail.Child=side;
-   var foot=new StackPanel();DockPanel.SetDock(foot,Dock.Bottom);side.Children.Add(foot);foot.Children.Add(T("WINDOWS NATIVE GATEWAY",10,Brush("#75836A")));foot.Children.Add(T("v0.1.1  ·  本机运行",12,Brush("#899286"),new Thickness(0,8,0,0)));
+   var foot=new StackPanel();DockPanel.SetDock(foot,Dock.Bottom);side.Children.Add(foot);foot.Children.Add(T("WINDOWS NATIVE GATEWAY",10,Brush("#75836A")));foot.Children.Add(T("v0.1.2  ·  本机运行",12,Brush("#899286"),new Thickness(0,8,0,0)));
    var nav=new StackPanel();side.Children.Add(nav);nav.Children.Add(T("x2switch",29,Brush("#F2F5EF")));nav.Children.Add(T("让代理接上游戏机",12,Brush("#899286"),new Thickness(0,7,0,38)));
    nav.Children.Add(T("●  代理热点",14,Brush("#9BF00B"),new Thickness(0,0,0,18)));
    var logButton=RailButton("打开本机记录");logButton.Click+=(s,e)=>OpenFolder(dataRoot);nav.Children.Add(logButton);

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Diagnostics;
 using System.Windows.Controls;
 using X2Switch;
 
@@ -11,7 +12,8 @@ class Regression {
  static void Assert(bool ok,string message){if(!ok)throw new Exception(message);}
  static object Field(object value,string name){return value.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic).GetValue(value);}
  static void Call(object value,string name,params object[] args){value.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(value,args);}
- [STAThread]static int Main(){
+ [STAThread]static int Main(string[] args){
+  if(args.Length==2&&args[0]=="--snapshot-writer"){for(int i=0;i<80;i++)Json.Save(args[1],new{sequence=i,payload=new string('x',1024)});return 0;}
   string dir=Path.Combine(Path.GetTempPath(),"x2switch-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
   try{
    var status=new Dictionary<string,object>{{"workerPid",42},{"phase","stopped"}};
@@ -37,6 +39,12 @@ class Regression {
    DateTime deadline=DateTime.UtcNow.AddSeconds(15);
    while(Volatile.Read(ref done)<2&&DateTime.UtcNow<deadline&&!Task.WhenAll(writers).IsCompleted){var current=Json.Load(path);Assert(current.ContainsKey("sequence")&&Json.Text(current,"payload").Length==1024,"Partial status document read");reads++;}
    Assert(Task.WaitAll(writers,10000),"Snapshot writers timed out");Assert(reads>0,"Concurrent reader did not run");Assert(Directory.GetFiles(dir,"*.tmp").Length==0,"Temporary snapshot files leaked");
+   string executable=Assembly.GetExecutingAssembly().Location;
+   using(var first=Process.Start(new ProcessStartInfo(executable,"--snapshot-writer \""+path+"\""){UseShellExecute=false,CreateNoWindow=true}))
+   using(var second=Process.Start(new ProcessStartInfo(executable,"--snapshot-writer \""+path+"\""){UseShellExecute=false,CreateNoWindow=true})){
+    try{deadline=DateTime.UtcNow.AddSeconds(20);while((!first.HasExited||!second.HasExited)&&DateTime.UtcNow<deadline){var current=Json.Load(path);Assert(Json.Text(current,"payload").Length==1024,"Partial cross-process snapshot");}Assert(first.WaitForExit(1000)&&second.WaitForExit(1000)&&first.ExitCode==0&&second.ExitCode==0,"Cross-process snapshot writer failed");}
+    finally{if(!first.HasExited){first.Kill();first.WaitForExit();}if(!second.HasExited){second.Kill();second.WaitForExit();}}
+   }
 
    // Construct without showing: no Loaded event, discovery, elevated worker or network writes.
    var window=new MainWindow();

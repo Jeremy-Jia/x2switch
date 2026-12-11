@@ -89,8 +89,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -SkipBui
 推送 `main` 会构建、验证和打包。推送与 `version.txt` 一致的 `v版本号` 标签，会在 Windows runner 上构建并发布 GitHub Release，附带 Windows 包、源码包和校验文件。
 
 ```powershell
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 发布包不包含开发机的用户配置、测试日志、地址或恢复备份。当前版本为便携版，未附带安装程序或代码签名。
