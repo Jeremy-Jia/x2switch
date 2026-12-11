@@ -13,7 +13,7 @@ $references+=@('PresentationFramework.dll','PresentationCore.dll','WindowsBase.d
 $sources=@('AssemblyInfo.cs','Core.cs','App.cs') | ForEach-Object {Join-Path $repo $_}
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /utf8output ('/win32manifest:'+(Join-Path $repo 'app.manifest')) ('/win32icon:'+(Join-Path $repo 'assets\app.ico')) ('/resource:'+(Join-Path $repo 'assets\app.png')+',x2switch.icon.png') ('/out:'+(Join-Path $Destination 'x2switch.exe')) $references $sources
 if($LASTEXITCODE -ne 0){throw 'C# compilation failed.'}
-foreach($name in @('gateway.ps1','tethering.ps1')){[IO.File]::WriteAllText((Join-Path $Destination $name),[IO.File]::ReadAllText((Join-Path $repo $name),[Text.Encoding]::UTF8),[Text.UTF8Encoding]::new($true))}
+foreach($name in @('gateway.ps1','tethering.ps1','gateway-health.ps1','session-recovery.ps1')){[IO.File]::WriteAllText((Join-Path $Destination $name),[IO.File]::ReadAllText((Join-Path $repo $name),[Text.Encoding]::UTF8),[Text.UTF8Encoding]::new($true))}
 foreach($name in @('Theme.xaml','README.md','CHANGELOG.md')){Copy-Item -LiteralPath (Join-Path $repo $name) -Destination (Join-Path $Destination $name)}
 foreach($folder in @('docs','assets')){New-Item -ItemType Directory -Path (Join-Path $Destination $folder) -Force | Out-Null}
 Copy-Item -LiteralPath (Join-Path $repo 'docs\Compatibility.md') -Destination (Join-Path $Destination 'docs\Compatibility.md')

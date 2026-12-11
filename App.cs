@@ -26,10 +26,10 @@ namespace X2Switch {
   readonly SolidColorBrush ink=Brush("#F2F5EF"),muted=Brush("#899286"),accent=Brush("#9BF00B");
   ComboBox upstream,hotspot,node,band,engine,duration;TextBox ssid,visiblePassword;PasswordBox password;CheckBox reveal,remember;
   TextBlock summary,subsummary,route,details,capabilities,clients,traffic,banner,clashStatus;Button start,stop,refresh,recover;
-  DispatcherTimer timer;string sessionDir;bool refreshing,closing,hasClash,externalActive,polling;Dictionary<string,object> saved;
+  DispatcherTimer timer;string sessionDir;int sessionRevision,workerPid;bool restartAfterRecovery,launching,stopRequested,refreshing,closing,hasClash,externalActive,polling;Dictionary<string,object> saved;
   [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
   static SolidColorBrush Brush(string color){return new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));}
-  public MainWindow(){
+  public MainWindow(bool startSaved=false){
    Title="x2switch";Width=1120;Height=860;MinWidth=960;MinHeight=720;WindowStartupLocation=WindowStartupLocation.CenterScreen;Background=Brush("#171C16");FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=14;Foreground=ink;
    using(var iconStream=System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("x2switch.icon.png")){if(iconStream!=null){var bitmap=new System.Windows.Media.Imaging.BitmapImage();bitmap.BeginInit();bitmap.CacheOption=System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;bitmap.StreamSource=iconStream;bitmap.EndInit();bitmap.Freeze();Icon=bitmap;}}
    Directory.CreateDirectory(dataRoot);saved=Load(Path.Combine(dataRoot,"settings.json"));
@@ -37,7 +37,7 @@ namespace X2Switch {
    SourceInitialized+=(s,e)=>{try{int dark=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,4);}catch{}};
    var root=new Grid();root.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(204)});root.ColumnDefinitions.Add(new ColumnDefinition());Content=root;
    var rail=new Border{Background=Brush("#191F18"),Padding=new Thickness(24,30,20,24)};root.Children.Add(rail);var side=new DockPanel();rail.Child=side;
-   var foot=new StackPanel();DockPanel.SetDock(foot,Dock.Bottom);side.Children.Add(foot);foot.Children.Add(T("WINDOWS NATIVE GATEWAY",10,Brush("#75836A")));foot.Children.Add(T("v0.1.0  ·  本机运行",12,Brush("#899286"),new Thickness(0,8,0,0)));
+   var foot=new StackPanel();DockPanel.SetDock(foot,Dock.Bottom);side.Children.Add(foot);foot.Children.Add(T("WINDOWS NATIVE GATEWAY",10,Brush("#75836A")));foot.Children.Add(T("v0.1.1  ·  本机运行",12,Brush("#899286"),new Thickness(0,8,0,0)));
    var nav=new StackPanel();side.Children.Add(nav);nav.Children.Add(T("x2switch",29,Brush("#F2F5EF")));nav.Children.Add(T("让代理接上游戏机",12,Brush("#899286"),new Thickness(0,7,0,38)));
    nav.Children.Add(T("●  代理热点",14,Brush("#9BF00B"),new Thickness(0,0,0,18)));
    var logButton=RailButton("打开本机记录");logButton.Click+=(s,e)=>OpenFolder(dataRoot);nav.Children.Add(logButton);
@@ -72,7 +72,7 @@ namespace X2Switch {
    var live=Card(new Thickness(18));live.Margin=new Thickness(0,18,0,0);body.Children.Add(live);var liveGrid=new Grid();liveGrid.ColumnDefinitions.Add(new ColumnDefinition());liveGrid.ColumnDefinitions.Add(new ColumnDefinition());live.Child=liveGrid;clients=T("客户端  —",14,ink);traffic=T("TUN 连接  —",14,ink);Grid.SetColumn(traffic,1);liveGrid.Children.Add(clients);liveGrid.Children.Add(traffic);
    details=T("客户端连接信息将在启动后显示。",12,muted,new Thickness(0,12,0,0));details.TextWrapping=TextWrapping.Wrap;body.Children.Add(details);
    foreach(var combo in new[]{upstream,hotspot,node})combo.SelectionChanged+=(s,e)=>UpdateRoute();hotspot.SelectionChanged+=(s,e)=>UpdateBands();engine.SelectionChanged+=(s,e)=>UpdateBands();
-   Loaded+=async(s,e)=>{await RefreshDevices();};Closing+=OnClosing;
+   Loaded+=async(s,e)=>{await RefreshDevices();if(startSaved)await StartGateway(true);};Closing+=OnClosing;
    timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};timer.Tick+=async(s,e)=>await Poll();timer.Start();
   }
   static TextBlock T(string text,double size,Brush color,Thickness? margin=null){return new TextBlock{Text=text,FontSize=size,Foreground=color,Margin=margin??new Thickness(0)};}
@@ -83,7 +83,7 @@ namespace X2Switch {
   ComboBox Combo(){return new ComboBox{Height=36,FontSize=12,Padding=new Thickness(7,4,7,4),BorderBrush=Brush("#485143"),Background=Brush("#252B23"),HorizontalContentAlignment=HorizontalAlignment.Stretch};}
   new TextBox TextInput(){return new TextBox{Height=36,Padding=new Thickness(10,6,10,6),BorderBrush=Brush("#485143"),BorderThickness=new Thickness(1),Background=Brush("#252B23")};}
   void Field(Panel parent,string label,UIElement control,string hint){parent.Children.Add(T(label,12,muted,new Thickness(0,15,0,7)));parent.Children.Add(control);if(hint!=null){var t=T(hint,10,muted,new Thickness(0,5,0,0));t.TextWrapping=TextWrapping.Wrap;parent.Children.Add(t);}}
-  static Dictionary<string,object> Load(string path){try{return Json.Read(File.ReadAllText(path,Encoding.UTF8));}catch{return new Dictionary<string,object>();}}
+  static Dictionary<string,object> Load(string path){try{return Json.Load(path);}catch{return new Dictionary<string,object>();}}
   string Setting(string key,string fallback){string value=Json.Text(saved,key);return value.Length>0?value:fallback;}
   static IEnumerable<Dictionary<string,object>> Maps(object array){var list=array as IEnumerable;if(list==null)yield break;foreach(object item in list){var map=item as Dictionary<string,object>;if(map!=null)yield return map;}}
   static string First(object array){var list=array as IEnumerable;if(list==null)return "";foreach(object item in list)if(item!=null)return item.ToString();return "";}
@@ -120,37 +120,61 @@ namespace X2Switch {
    SelectValue(band,prior);
   }
   void UpdateRoute(){if(route==null)return;route.Text=(Selected(upstream)==null?"上游网络":Json.Text(Selected(upstream).Data,"Name"))+"  →  Mihomo TUN  →  "+(Selected(hotspot)==null?"独立无线网卡":Json.Text(Selected(hotspot).Data,"Name"))+"  →  手机 / Switch";}
-  async Task StartGateway(){
+  async Task StartGateway(bool approved=false){
+   if(sessionDir!=null||launching)return;
+   var pending=RecoveryCandidate.Find(Path.Combine(dataRoot,"sessions"));if(pending!=null){await RecoverSaved(pending,true,approved);return;}
    var up=Selected(upstream);var ap=Selected(hotspot);var proxy=Selected(node);var frequency=Selected(band);if(up==null||ap==null||proxy==null||frequency==null){MessageBox.Show(this,"请先选择可用的上游、独立无线网卡、节点和频段。","x2switch");return;}
    if(up.Value==ap.Value||Json.Text(up.Data,"Status")!="Up"||First(up.Data["Gateway"]).Length==0){MessageBox.Show(this,"上游需要已经联网，并且与热点无线网卡分开。","x2switch");return;}
    string name=ssid.Text.Trim();string pw=reveal.IsChecked==true?visiblePassword.Text:password.Password;if(Encoding.UTF8.GetByteCount(name)<1||Encoding.UTF8.GetByteCount(name)>32||name.Any(Char.IsControl)){MessageBox.Show(this,"热点名称需要 1–32 个 UTF-8 字节，且不能包含控制字符。","x2switch");return;}
    if(pw.Length>0&&(pw.Length<8||pw.Length>63||pw.Any(c=>c<32||c>126))){MessageBox.Show(this,"密码需要 8–63 位可打印的英文、数字或符号。","x2switch");return;}
    string preview="上游："+up.Label+"\n热点网卡："+ap.Label+"\n节点："+proxy.Value+"\n热点："+name+"\n频段："+frequency.Label+"\n\n启动将启用 Windows 共享与 TUN，并将电脑的 Mihomo 切为全局模式、绑定所选上游。电脑现有代理连接可能沿用旧策略。\n\n会先备份；停止或关闭客户端时恢复。本次不更改订阅、家庭路由器或防火墙开关。";
-   if(MessageBox.Show(this,preview,"启动 x2switch",MessageBoxButton.OKCancel,MessageBoxImage.Information)!=MessageBoxResult.OK)return;
+   if(!approved&&MessageBox.Show(this,preview,"启动 x2switch",MessageBoxButton.OKCancel,MessageBoxImage.Information)!=MessageBoxResult.OK)return;
    string dir=Path.Combine(dataRoot,"sessions",DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));Directory.CreateDirectory(dir);
    string encrypted=pw.Length>0?Secrets.Protect(pw):"";var request=new Dictionary<string,object>{{"UpstreamGuid",up.Value},{"HotspotGuid",ap.Value},{"Node",proxy.Value},{"Ssid",name},{"PasswordProtected",encrypted},{"Band",frequency.Value},{"Engine",Selected(engine).Value},{"DurationSeconds",Int32.Parse(Selected(duration).Value)}};
    Json.Save(Path.Combine(dir,"request.json"),request);File.WriteAllText(Path.Combine(dir,"heartbeat"),"alive");
-   try{Process.Start(Script("run",Path.Combine(dir,"request.json"),true));sessionDir=dir;saved=new Dictionary<string,object>(request);saved.Remove("DurationSeconds");saved["Accent"]=accent.Color.ToString();saved["PasswordProtected"]=remember.IsChecked==true?encrypted:"";Json.Save(Path.Combine(dataRoot,"settings.json"),saved);Json.Save(Path.Combine(dataRoot,"active.json"),new{Session=dir});SetRunningControls(true);summary.Text="正在启动代理热点";subsummary.Text="Windows 正在验证网卡并建立共享，请稍候。";await Poll();}catch(Win32Exception ex){banner.Text=ex.NativeErrorCode==1223?"已取消 Windows 管理员授权。":ex.Message;}catch(Exception ex){banner.Text=ex.Message;}
+   BeginSession(dir,false);
+   try{using(var p=Process.Start(Script("run",Path.Combine(dir,"request.json"),true))){workerPid=p.Id;}Json.Save(Path.Combine(dataRoot,"active.json"),new{Session=dir});saved=new Dictionary<string,object>(request);saved.Remove("DurationSeconds");saved["Accent"]=accent.Color.ToString();saved["PasswordProtected"]=remember.IsChecked==true?encrypted:"";Json.Save(Path.Combine(dataRoot,"settings.json"),saved);}
+   catch(Win32Exception ex){LaunchFailed(ex.NativeErrorCode==1223?"已取消 Windows 管理员授权。":ex.Message);}catch(Exception ex){LaunchFailed(ex.Message);}finally{launching=false;}
+   await Poll();
   }
+  void ClearMetrics(){clients.Text="客户端  —";traffic.Text="全机 TUN 连接  —";}
+  void Transition(bool restoring){summary.Text=restoring?"正在停止并恢复":"正在启动代理热点";subsummary.Text=restoring?"正在撤销共享并恢复原来的代理与热点设置。":"Windows 正在验证网卡、ICS 与转发，请稍候。";clashStatus.Text=restoring?"共享恢复中":"共享启动中";clashStatus.Foreground=muted;ClearMetrics();details.Text="手机 / Switch 的互联网访问需要在设备上确认。";}
+  void BeginSession(string dir,bool restoring){sessionRevision++;sessionDir=dir;workerPid=0;launching=true;stopRequested=restoring;SetRunningControls(true);recover.IsEnabled=false;Transition(restoring);banner.Text="等待 Windows 管理员授权…";}
+  void LaunchFailed(string message){if(workerPid==0){sessionDir=null;sessionRevision++;SetRunningControls(false);summary.Text="操作未启动";clashStatus.Text="共享未启动";}banner.Text=message;}
   void SetRunningControls(bool active){foreach(var c in new Control[]{upstream,hotspot,node,band,engine,duration,ssid,password,visiblePassword})c.IsEnabled=!active;start.IsEnabled=!active&&hasClash&&!externalActive;stop.IsEnabled=active;refresh.IsEnabled=!active;}
-  void StopGateway(){if(sessionDir==null)return;File.WriteAllText(Path.Combine(sessionDir,"stop.signal"),"stop");stop.IsEnabled=false;summary.Text="正在停止并恢复";subsummary.Text="正在撤销共享并恢复原来的代理与热点设置。";}
+  void StopGateway(){if(sessionDir==null||launching)return;File.WriteAllText(Path.Combine(sessionDir,"stop.signal"),"stop");stopRequested=true;stop.IsEnabled=false;Transition(true);}
   async Task Poll(){
-   if(polling||sessionDir==null)return;polling=true;
-   try{File.WriteAllText(Path.Combine(sessionDir,"heartbeat"),"alive");var d=await Task.Run(()=>Load(Path.Combine(sessionDir,"status.json")));string phase=Json.Text(d,"phase");if(phase.Length==0)return;
-    if(phase=="running"){clashStatus.Text="● Mihomo 已连接 · global";summary.Text="代理热点正在运行";subsummary.Text=Json.Text(d,"ssid")+"  ·  "+Json.Text(d,"node");clients.Text="已连接客户端  "+Json.Text(d,"peers");if(d.ContainsKey("tcp"))traffic.Text="TUN   TCP "+Json.Text(d,"tcp")+"  /  UDP "+Json.Text(d,"udp");details.Text="网关 "+(d.ContainsKey("gateway")?First(d["gateway"]):"—")+"  ·  IP / DNS 自动  ·  客户端代理关闭\n游戏 NAT 与多人联机状态需在设备上测试。";banner.Text="正在共享 · "+(Json.Text(d,"actualBand").Length>0?Json.Text(d,"actualBand")+" · 驱动自动":Json.Text(d,"band")=="TwoPointFourGigahertz"?"2.4 GHz":Json.Text(d,"band")=="FiveGigahertz"?"5 GHz":Json.Text(d,"band"));}
-    else if(phase=="starting"||phase=="restoring"){summary.Text=phase=="starting"?"正在启动代理热点":"正在恢复原来的网络";banner.Text=Json.Text(d,"message");}
-    else {bool needs=phase=="recovery-needed";summary.Text=needs?"需要完成恢复":phase=="error"?"热点未能继续运行":"代理热点已停止";banner.Text=Json.Text(d,"message");if(d.ContainsKey("Errors")){string error=String.Join("\n",((IEnumerable)d["Errors"]).Cast<object>().Select(Convert.ToString));if(error.Length>0)details.Text=error;}subsummary.Text=needs?"备份仍保留，可使用“恢复上次会话”。":"配置备份与诊断记录已保存在本机。";sessionDir=null;clashStatus.Text="Mihomo · 共享已停止";SetRunningControls(false);recover.IsEnabled=needs;FindRecoverable();}
+   if(polling||launching||sessionDir==null)return;polling=true;string readDir=sessionDir;int revision=sessionRevision;
+   try{File.WriteAllText(Path.Combine(readDir,"heartbeat"),"alive");var d=await Task.Run(()=>Load(Path.Combine(readDir,"status.json")));if(!SessionStatus.Accept(sessionDir,sessionRevision,workerPid,readDir,revision,d)){if(sessionDir==readDir&&sessionRevision==revision)CheckWorker();return;}string phase=Json.Text(d,"phase");
+    if(stopRequested&&(phase=="running"||phase=="starting"||phase=="degraded"))return;
+    if(!SessionStatus.Fresh(d,DateTime.Now)){clashStatus.Text="共享状态待确认";clashStatus.Foreground=muted;ClearMetrics();banner.Text="后台状态更新超时，正在检查会话。";CheckWorker();return;}
+    if(phase=="running"){clashStatus.Text=Flag(d,"gatewayHealthy")?"● 本机共享与转发正常":"共享已启动 · 转发待确认";clashStatus.Foreground=Flag(d,"gatewayHealthy")?accent:muted;summary.Text="代理热点正在运行";subsummary.Text=Json.Text(d,"ssid")+"  ·  "+Json.Text(d,"node");clients.Text="已连接客户端  "+Json.Text(d,"peers");if(d.ContainsKey("tcp"))traffic.Text="全机 TUN   TCP "+Json.Text(d,"tcp")+"  /  UDP "+Json.Text(d,"udp");details.Text="网关 "+(d.ContainsKey("gateway")?First(d["gateway"]):"—")+"  ·  IP / DNS 自动  ·  客户端代理关闭\n手机联网、游戏 NAT 与多人联机需在设备上确认；TUN 数字包含电脑流量。";banner.Text="正在共享 · "+(Json.Text(d,"actualBand").Length>0?Json.Text(d,"actualBand")+" · 驱动自动":Json.Text(d,"band")=="TwoPointFourGigahertz"?"2.4 GHz":Json.Text(d,"band")=="FiveGigahertz"?"5 GHz":Json.Text(d,"band"));}
+    else if(phase=="starting"||phase=="restoring"||phase=="failing"){Transition(phase!="starting");banner.Text=Json.Text(d,"message");}
+    else if(phase=="degraded"){summary.Text="共享路径异常";clashStatus.Text="转发验证未通过";clashStatus.Foreground=Brush("#FFBD59");ClearMetrics();banner.Text=Json.Text(d,"message");details.Text="正在复查 ICS、TUN 和 IPv4 转发；持续异常时会停止并恢复。";}
+    else if(SessionStatus.Terminal(phase)){bool needs=phase=="recovery-needed";summary.Text=needs?"需要完成恢复":phase=="error"?"热点未能继续运行":"代理热点已停止";banner.Text=Json.Text(d,"message");ClearMetrics();details.Text="";if(d.ContainsKey("Errors")){string error=String.Join("\n",((IEnumerable)d["Errors"]).Cast<object>().Select(Convert.ToString));if(error.Length>0)details.Text=error;}subsummary.Text=needs?"备份仍保留，可使用“恢复上次会话”。":"配置备份与诊断记录已保存在本机。";sessionDir=null;sessionRevision++;clashStatus.Text="共享已停止";clashStatus.Foreground=muted;SetRunningControls(false);recover.IsEnabled=needs;FindRecoverable();if(restartAfterRecovery){restartAfterRecovery=false;if(phase=="stopped"&&!needs)await StartGateway(true);}}
+    else{clashStatus.Text="共享状态待确认";clashStatus.Foreground=muted;ClearMetrics();banner.Text="等待后台报告有效状态。";CheckWorker();}
    }catch(Exception ex){banner.Text="读取状态失败："+ex.Message;}finally{polling=false;}
   }
-  void FindRecoverable(){var active=Load(Path.Combine(dataRoot,"active.json"));string dir=Json.Text(active,"Session");if(dir.Length>0&&Directory.Exists(dir)){var d=Load(Path.Combine(dir,"status.json"));recover.IsEnabled=Json.Text(d,"phase")=="recovery-needed"||(Json.Text(d,"phase")=="running"&&sessionDir==null);}}
-  void Recover(){var a=Load(Path.Combine(dataRoot,"active.json"));string dir=Json.Text(a,"Session");if(!Directory.Exists(dir))return;if(MessageBox.Show(this,"按上次会话备份撤销 x2switch 的共享，并恢复代理与热点设置。继续？","恢复 x2switch",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;try{Process.Start(Script("recover",Path.Combine(dir,"request.json"),true));sessionDir=dir;SetRunningControls(true);}catch(Exception ex){banner.Text=ex.Message;}}
+  void CheckWorker(){if(workerPid<=0)return;try{using(var p=Process.GetProcessById(workerPid)){if(!p.HasExited)return;}}catch(ArgumentException){}catch{return;}summary.Text="后台已退出，需检查恢复";clashStatus.Text="共享状态待确认";clashStatus.Foreground=Brush("#FFBD59");ClearMetrics();banner.Text="后台进程已退出，尚未收到恢复完成记录。请使用“恢复上次会话”。";recover.IsEnabled=File.Exists(Path.Combine(sessionDir,"backup.json"));stop.IsEnabled=false;}
+  void FindRecoverable(){if(sessionDir!=null)return;var candidate=RecoveryCandidate.Find(Path.Combine(dataRoot,"sessions"));recover.IsEnabled=candidate!=null&&!candidate.WorkerAlive;if(candidate!=null){summary.Text=candidate.WorkerAlive?"检测到仍在运行的后台":"检测到未完成的上次会话";subsummary.Text="恢复入口会查找历史备份，启动失败不会覆盖它。";banner.Text=candidate.WorkerAlive?"请先在原客户端停止共享。":"点击恢复上次会话，或直接启动以先清理本应用遗留的共享。";}}
+  async void Recover(){var candidate=RecoveryCandidate.Find(Path.Combine(dataRoot,"sessions"));if(candidate!=null)await RecoverSaved(candidate,false,false);}
+  async Task RecoverSaved(RecoveryCandidate candidate,bool startAfter,bool approved){
+   if(launching)return;if(candidate.WorkerAlive){banner.Text="原后台仍在运行，请先在原客户端停止共享。";return;}
+   var state=Load(Path.Combine(candidate.DirectoryPath,"status.json"));bool full=Flag(state,"NeedsRecovery");
+   string message=full?"按历史备份恢复 x2switch 未完成的网络与代理设置。":"仅清理历史备份中属于 x2switch 的残留 ICS 标记，保留当前代理策略。正在使用的热点及其他软件的共享会阻止清理。";
+   if(startAfter)message+="\n清理成功后将按当前选择启动热点，临时切换 Mihomo 为全局模式并绑定所选上游。停止时恢复。";
+   if(!approved&&MessageBox.Show(this,message,"恢复 x2switch",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;
+   BeginSession(candidate.DirectoryPath,true);restartAfterRecovery=startAfter;
+   try{Json.Save(Path.Combine(dataRoot,"active.json"),new{Session=candidate.DirectoryPath});using(var p=Process.Start(Script(full?"recover":"repair",Path.Combine(candidate.DirectoryPath,"request.json"),true))){workerPid=p.Id;}}
+   catch(Exception ex){restartAfterRecovery=false;LaunchFailed(ex.Message);}finally{launching=false;}await Poll();
+  }
   async Task Export(){try{var d=await Inspect();string folder=Path.Combine(dataRoot,"reports");Directory.CreateDirectory(folder);string path=Path.Combine(folder,"x2switch-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".json");Json.Save(path,d);OpenFolder(folder);}catch(Exception ex){MessageBox.Show(this,ex.Message,"导出失败");}}
   static void OpenFolder(string path){Directory.CreateDirectory(path);Process.Start(new ProcessStartInfo{FileName=path,UseShellExecute=true});}
-  async void OnClosing(object sender,CancelEventArgs e){if(closing||sessionDir==null)return;e.Cancel=true;if(MessageBox.Show(this,"关闭客户端会停止热点，并恢复本次修改前的网络设置。","关闭 x2switch",MessageBoxButton.OKCancel,MessageBoxImage.Information)!=MessageBoxResult.OK)return;closing=true;StopGateway();for(int i=0;i<20&&sessionDir!=null;i++){await Task.Delay(1000);await Poll();}timer.Stop();Close();}
+  async void OnClosing(object sender,CancelEventArgs e){if(launching){e.Cancel=true;return;}if(closing||sessionDir==null)return;e.Cancel=true;if(MessageBox.Show(this,"关闭客户端会停止热点，并恢复本次修改前的网络设置。","关闭 x2switch",MessageBoxButton.OKCancel,MessageBoxImage.Information)!=MessageBoxResult.OK)return;closing=true;StopGateway();for(int i=0;i<20&&sessionDir!=null;i++){await Task.Delay(1000);await Poll();}timer.Stop();Close();}
  }
  public static class Program {
   [STAThread]public static void Main(string[] args){
-   bool preview=args.Contains("--preview");bool first;using(var mutex=new Mutex(true,preview?"Local\\x2switch.Preview":"Local\\x2switch.Client",out first)){if(!first){MessageBox.Show("x2switch 已在运行。","x2switch");return;}try{var app=new Application();app.DispatcherUnhandledException+=(s,e)=>{MessageBox.Show(e.Exception.Message,"x2switch");e.Handled=true;};var window=new MainWindow();if(preview)window.Title="x2switch · 预览";app.Run(window);}catch(Exception ex){MessageBox.Show(ex.Message,"x2switch");}}
+   bool preview=args.Contains("--preview");bool first;using(var mutex=new Mutex(true,preview?"Local\\x2switch.Preview":"Local\\x2switch.Client",out first)){if(!first){MessageBox.Show("x2switch 已在运行。","x2switch");return;}try{var app=new Application();app.DispatcherUnhandledException+=(s,e)=>{MessageBox.Show(e.Exception.Message,"x2switch");e.Handled=true;};var window=new MainWindow(args.Contains("--start-saved"));if(preview)window.Title="x2switch · 预览";app.Run(window);}catch(Exception ex){MessageBox.Show(ex.Message,"x2switch");}}
   }
  }
 }

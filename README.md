@@ -13,6 +13,8 @@
 - 设置热点名称、密码、频段和共享时长。
 - 支持 Windows 移动热点与传统 Hosted Network；检查实际 AP 物理网卡，避免误用上游网卡。
 - 启动前备份，停止、定时结束或关闭客户端时恢复原共享、代理策略与热点设置。
+- 异常退出后从历史备份发现未完成会话；启动时可先确认清理本应用遗留的 ICS，失败启动不会遮住恢复入口。
+- 启动及运行时复查 ICS、TUN、代理策略与 IPv4 转发；界面区分本机网关状态和需在手机上确认的联网结果。
 - 热点密码与恢复凭据使用当前用户的 Windows DPAPI 加密，不导出 Clash 订阅或节点认证信息。
 - 参考 [ORBIT Hardware Monitor](https://github.com/Jeremy-Jia/ORBIT-Hardware-Monitor) 的深色界面，默认 Xbox 绿 `#9BF00B`，另提供冰川蓝、电光紫和琥珀橙。
 - 原创多尺寸 Windows 图标，包含 EXE 图标和窗口图标。
@@ -87,8 +89,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -SkipBui
 推送 `main` 会构建、验证和打包。推送与 `version.txt` 一致的 `v版本号` 标签，会在 Windows runner 上构建并发布 GitHub Release，附带 Windows 包、源码包和校验文件。
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 发布包不包含开发机的用户配置、测试日志、地址或恢复备份。当前版本为便携版，未附带安装程序或代码签名。

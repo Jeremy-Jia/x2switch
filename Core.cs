@@ -13,11 +13,49 @@ using System.Threading.Tasks;
 
 namespace X2Switch {
  public static class Json {
+  static readonly object writeLock=new object();
   public static string Write(object value) { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024 }.Serialize(value); }
   public static Dictionary<string,object> Read(string value) { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024 }.Deserialize<Dictionary<string,object>>(value); }
   public static string Text(IDictionary<string,object> d,string k) { return d.ContainsKey(k)&&d[k]!=null?Convert.ToString(d[k]):""; }
   public static Dictionary<string,object> Map(IDictionary<string,object> d,string k) { return d.ContainsKey(k)?d[k] as Dictionary<string,object>:null; }
-  public static void Save(string path,object value) { Directory.CreateDirectory(Path.GetDirectoryName(path)); string tmp=path+".tmp";File.WriteAllText(tmp,Write(value),new UTF8Encoding(false)); if(File.Exists(path))File.Delete(path);File.Move(tmp,path); }
+  public static Dictionary<string,object> Load(string path) {
+   for(int attempt=0;;attempt++)try{
+    using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+    using(var reader=new StreamReader(stream,Encoding.UTF8))return Read(reader.ReadToEnd());
+   }catch(IOException){if(attempt>=4)throw;System.Threading.Thread.Sleep(20);}
+  }
+  public static void Save(string path,object value) {
+   lock(writeLock){
+   Directory.CreateDirectory(Path.GetDirectoryName(path));string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+   try {
+    File.WriteAllText(tmp,Write(value),new UTF8Encoding(false));
+    for(int attempt=0;;attempt++)try{if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);break;}catch(IOException){if(attempt>=4)throw;System.Threading.Thread.Sleep(20);}
+   }finally{if(File.Exists(tmp))File.Delete(tmp);}
+   }
+  }
+ }
+ public static class SessionStatus {
+  public static bool Accept(string currentPath,int currentRevision,int workerPid,string readPath,int readRevision,IDictionary<string,object> snapshot) {
+   return String.Equals(currentPath,readPath,StringComparison.OrdinalIgnoreCase)&&currentRevision==readRevision&&workerPid>0&&Json.Text(snapshot,"workerPid")==workerPid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+  }
+  public static bool Terminal(string phase){return phase=="stopped"||phase=="error"||phase=="recovery-needed";}
+  public static bool Fresh(IDictionary<string,object> snapshot,DateTime now){DateTime updated;return Terminal(Json.Text(snapshot,"phase"))||(DateTime.TryParse(Json.Text(snapshot,"updated"),out updated)&&(now-updated).TotalSeconds<=25);}
+ }
+ public sealed class RecoveryCandidate {
+  public string DirectoryPath;public DateTime Updated;public bool WorkerAlive;
+  public static RecoveryCandidate Find(string root){
+   if(!Directory.Exists(root))return null;RecoveryCandidate best=null;
+   foreach(string dir in Directory.GetDirectories(root))try{
+    if(!File.Exists(Path.Combine(dir,"backup.json")))continue;
+    var backup=Json.Load(Path.Combine(dir,"backup.json"));var status=Json.Load(Path.Combine(dir,"status.json"));string phase=Json.Text(status,"phase");
+    if(phase=="stopped"||(status.ContainsKey("NeedsRecovery")&&!Convert.ToBoolean(status["NeedsRecovery"])))continue;
+    if(Json.Text(backup,"PublicGuid").Length==0||!backup.ContainsKey("Policy"))continue;
+    DateTime updated;if(!DateTime.TryParse(Json.Text(status,"updated"),out updated))updated=System.IO.Directory.GetLastWriteTime(dir);
+    bool alive=false;int pid;if(Int32.TryParse(Json.Text(status,"workerPid"),out pid)&&pid>0)try{using(var process=Process.GetProcessById(pid)){alive=!process.HasExited&&process.StartTime<=updated.AddSeconds(5);}}catch(ArgumentException){}catch{alive=true;}
+    if(best==null||updated>best.Updated)best=new RecoveryCandidate{DirectoryPath=dir,Updated=updated,WorkerAlive=alive};
+   }catch(IOException){}catch(ArgumentException){}catch(InvalidOperationException){}
+   return best;
+  }
  }
  public static class Secrets {
   public static string Protect(string text) { return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(text),null,DataProtectionScope.CurrentUser)); }

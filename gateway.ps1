@@ -1,8 +1,10 @@
-param([ValidateSet('inspect','run','recover')][string]$Action='inspect',[Parameter(Mandatory=$true)][string]$RequestFile)
+param([ValidateSet('inspect','run','recover','repair')][string]$Action='inspect',[Parameter(Mandatory=$true)][string]$RequestFile)
 $ErrorActionPreference='Stop'
 $appRoot=$PSScriptRoot
 [void][Reflection.Assembly]::LoadFrom((Join-Path $appRoot 'x2switch.exe'))
 . (Join-Path $appRoot 'tethering.ps1')
+. (Join-Path $appRoot 'gateway-health.ps1')
+. (Join-Path $appRoot 'session-recovery.ps1')
 $session=[IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($RequestFile))
 $statusFile=Join-Path $session 'status.json'
 $backupFile=Join-Path $session 'backup.json'
@@ -25,7 +27,7 @@ function InterfaceSnapshot($adapter){@{Guid=([guid]$adapter.InterfaceGuid).ToStr
 function Restore($backup){
  $errors=@();$notes=@();$share=New-Object -ComObject HNetCfg.HNetShare;$script:share=$share
  foreach($c in (Connections)){
-  if($c.Guid -in (@($backup.PublicGuid,$backup.PrivateGuid)+@($backup.OwnedSharingGuids)) -and $c.Enabled){try{$c.Config.DisableSharing()}catch{$errors+=@('ICS: '+$_.Exception.Message)}}
+  if($c.Guid -in (@($backup.PublicGuid,$backup.PrivateGuid)+@($backup.OwnedSharingGuids)) -and $c.Enabled){try{Invoke-IcsChange $c 'Disable'}catch{$errors+=@('ICS: '+$_.Exception.Message)}}
  }
  foreach($old in @($backup.Interfaces)){
   try{$a=Get-NetAdapter -IncludeHidden | Where-Object {[guid]$_.InterfaceGuid -eq [guid]$old.Guid};if($a){$now=Get-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4;if($now.Dhcp.ToString() -ne $old.IP[0].Dhcp -or $now.Forwarding.ToString() -ne $old.IP[0].Forwarding){Set-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -Dhcp $old.IP[0].Dhcp -Forwarding $old.IP[0].Forwarding};$dns=Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4;if(($dns.ServerAddresses -join ',') -ne ($old.DNS -join ',')){if(@($old.DNS).Count){$dns | Set-DnsClientServerAddress -ServerAddresses $old.DNS}else{$dns | Set-DnsClientServerAddress -ResetServerAddresses}}}}catch{$errors+=@('Interface: '+$_.Exception.Message)}
@@ -61,7 +63,22 @@ try {
  $sessionRoot=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'x2switch\sessions'))+[IO.Path]::DirectorySeparatorChar
  if(-not ([IO.Path]::GetFullPath($session)+[IO.Path]::DirectorySeparatorChar).StartsWith($sessionRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected session path.'}
  $mutex=[Threading.Mutex]::new($false,'Local\x2switch.Gateway')
- if(-not $mutex.WaitOne(0)){throw 'Another x2switch worker is running.'}
+ try{$ownsMutex=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$ownsMutex=$true}
+ if(-not $ownsMutex){throw 'Another x2switch worker is running.'}
+ if($Action -eq 'repair'){
+  $backup=Get-Content -LiteralPath $backupFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  $share=New-Object -ComObject HNetCfg.HNetShare;$script:share=$share
+  $plan=Get-OwnedSharingPlan $backup (Connections)
+  if(-not $plan.Allowed){throw 'Existing sharing is not exclusively owned by this saved x2switch session.'}
+  $probe=[X2Switch.NativeWifi]::Open();try{if([X2Switch.NativeWifi]::Query($probe).State -eq 2){throw 'A hotspot is active. Stop it before cleaning orphaned sharing.'}}finally{[X2Switch.NativeWifi]::Close($probe)}
+  Save (Join-Path $session ('repair-before-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.json')) @{Time=(Get-Date).ToString('o');Sharing=@(Connections | Select-Object Name,Guid,Enabled,Type)}
+  Status 'restoring' 'Cleaning only saved x2switch ICS flags. Current proxy policy is preserved.'
+  foreach($connection in $plan.Owned){Invoke-IcsChange $connection 'Disable'}
+  if(@((Get-OwnedSharingPlan $backup (Connections)).Owned).Count){throw 'Windows did not clear the saved sharing flags.'}
+  Status 'stopped' 'Orphaned x2switch ICS flags cleared. Proxy and hotspot settings preserved.' @{NeedsRecovery=$false;Errors=@();Notes=@('ICS-only orphan cleanup.')}
+  Event 'Orphaned ICS flags cleared after ownership verification.'
+  exit
+ }
  if($Action -eq 'recover'){
   $backup=Get-Content -LiteralPath $backupFile -Raw -Encoding UTF8 | ConvertFrom-Json
   Status 'restoring' 'Restoring saved network state.'
@@ -69,7 +86,7 @@ try {
   exit
  }
  $share=New-Object -ComObject HNetCfg.HNetShare;$script:share=$share
- if(@(Connections | Where-Object Enabled).Count){throw 'Existing ICS sharing is active. x2switch will not take it over.'}
+ if(@(Connections | Where-Object Enabled).Count){throw '已有 ICS 共享。若来自异常退出的 x2switch，请先点击“恢复上次会话”清理；其他软件的共享不会被接管。'}
  $adapters=Adapters;$up=$adapters | Where-Object {$_.Guid -eq $request.UpstreamGuid};$ap=$adapters | Where-Object {$_.Guid -eq $request.HotspotGuid}
  if(-not $up -or $up.Status -ne 'Up' -or -not @($up.Gateway | Where-Object {$_}).Count){throw 'Selected upstream is not connected with an IPv4 gateway.'}
  $engine=if($request.Engine -eq 'legacy'){'legacy'}else{'mobile'}
@@ -113,7 +130,7 @@ try {
    foreach($existing in ($connections | Where-Object Enabled)){$existing.Config.DisableSharing()}
    $connections=Connections;$pub=$connections | Where-Object {$_.Guid -eq $backup.PublicGuid};$priv=$connections | Where-Object {$_.Guid -eq $backup.PrivateGuid}
    if(-not $pub -or -not $priv){throw 'The native hotspot adapter is unavailable to ICS.'}
-   $pub.Config.EnableSharing(0);$priv.Config.EnableSharing(1)
+   Invoke-IcsChange $pub 'Public';Invoke-IcsChange $priv 'Private'
    if($mobile.TetheringOperationalState.ToString() -ne 'On'){MobileStart $mobile}
    $connections=Connections;$backup.OwnedSharingGuids=@($connections | Where-Object Enabled | Select-Object -ExpandProperty Guid);Save $backupFile $backup
    if(-not @($connections | Where-Object {$_.Enabled -and $_.Type -eq 0 -and $_.Guid -eq $backup.PublicGuid}).Count -or -not @($connections | Where-Object {$_.Enabled -and $_.Type -eq 1 -and $_.Guid -eq $backup.PrivateGuid}).Count){throw 'Windows did not retain the TUN-to-hotspot ICS relationship.'}
@@ -126,27 +143,48 @@ try {
   $backup.Interfaces+=@((InterfaceSnapshot $private));$backup.PrivateGuid=$privateId.ToString();Save $backupFile $backup
   $connections=Connections;$pub=$connections | Where-Object {$_.Guid -eq $backup.PublicGuid};$priv=$connections | Where-Object {$_.Guid -eq $backup.PrivateGuid}
   if(-not $pub -or -not $priv){throw 'Windows did not expose the TUN/AP pair to ICS.'}
-  $pub.Config.EnableSharing(0);$priv.Config.EnableSharing(1)
+  Event 'Enabling public TUN sharing.'
+  Invoke-IcsChange $pub 'Public'
+  # Enabling ICS may stop/recreate Hosted Network. Reopen the private side afterwards.
+  if([X2Switch.NativeWifi]::Query($h).State -ne 2){[X2Switch.NativeWifi]::Start($h);Start-Sleep -Seconds 2}
+  if([X2Switch.NativeWifi]::Query($h).DeviceId -ne $privateId){throw 'The hotspot interface changed while enabling public sharing.'}
+  $priv=Connections | Where-Object {$_.Guid -eq $backup.PrivateGuid}
+  Event 'Enabling private hotspot sharing.'
+  Invoke-IcsChange $priv 'Private'
   if([X2Switch.NativeWifi]::Query($h).State -ne 2){[X2Switch.NativeWifi]::Start($h)}
  }
  $backup.PrivateGuid=$privateId.ToString();Save $backupFile $backup
  $device=Get-CimInstance Win32_NetworkAdapter | Where-Object {$_.GUID -and [guid]$_.GUID -eq $privateId}
  if(-not (IsDescendant $device.PNPDeviceID $ap.Pnp)){throw 'Windows started the hotspot on a different physical adapter; aborting.'}
+ Status 'starting' 'Verifying ICS, Mihomo policy and IPv4 forwarding.'
+ $health=$null
+ for($attempt=0;$attempt -lt 5;$attempt++){
+  $health=Get-GatewayHealth $backup.PublicGuid $backup.PrivateGuid $up.Guid $up.Name $request.Node
+  if($health.Healthy){break};Start-Sleep -Seconds 2
+ }
+ if(-not $health.Healthy){throw ('Gateway validation failed: '+($health.Reasons -join ' '))}
  $started=Get-Date;$deadline=if([int]$request.DurationSeconds -gt 0){$started.AddSeconds([int]$request.DurationSeconds)}else{[DateTime]::MaxValue};$failures=0;$lastPoll=[DateTime]::MinValue
+ $metrics=@{};$healthFailures=0
  while((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath (Join-Path $session 'stop.signal'))){
   $heartbeat=Join-Path $session 'heartbeat';if(-not (Test-Path -LiteralPath $heartbeat) -or ((Get-Date).ToUniversalTime()-(Get-Item -LiteralPath $heartbeat).LastWriteTimeUtc).TotalSeconds -gt 35){throw 'The client heartbeat stopped; restoring the gateway.'}
   if($engine -eq 'mobile'){if($mobile.TetheringOperationalState.ToString() -ne 'On'){throw 'Windows Mobile Hotspot stopped unexpectedly.'};$peers=$mobile.ClientCount}else{$apStatus=[X2Switch.NativeWifi]::Query($h);if($apStatus.State -ne 2){throw 'The native hotspot stopped unexpectedly.'};$peers=$apStatus.Peers}
   $extra=@{peers=$peers;engine=$engine;band=$request.Band;actualBand=if($engine -eq 'legacy'){[X2Switch.NativeWifi]::ActualBand($h)}else{$null};started=$started.ToString('o');expires=if($deadline -eq [DateTime]::MaxValue){$null}else{$deadline.ToString('o')};gateway=@((Get-NetIPAddress -InterfaceIndex $private.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress);upstream=$up.Name;hotspot=$ap.Name;ssid=$request.Ssid;node=$request.Node}
   if(((Get-Date)-$lastPoll).TotalSeconds -ge 10){
-   try{$live=[X2Switch.MihomoClient]::Get('/connections');$cs=@($live.connections | Where-Object {$_.metadata.type -eq 'Tun'});$extra.tcp=@($cs | Where-Object {$_.metadata.network -eq 'tcp'}).Count;$extra.udp=@($cs | Where-Object {$_.metadata.network -eq 'udp'}).Count;$extra.direct=@($cs | Where-Object {$_.chains -contains 'DIRECT'}).Count;$extra.totalUpload=$live.uploadTotal;$extra.totalDownload=$live.downloadTotal;$failures=0;$lastPoll=Get-Date}catch{$failures++;if($failures -ge 2){throw 'Mihomo is no longer responding; stopping sharing.'}}
+   try{$health=Get-GatewayHealth $backup.PublicGuid $backup.PrivateGuid $up.Guid $up.Name $request.Node;$live=[X2Switch.MihomoClient]::Get('/connections');$cs=@($live.connections | Where-Object {$_.metadata.type -eq 'Tun'});$metrics=@{tcp=@($cs | Where-Object {$_.metadata.network -eq 'tcp'}).Count;udp=@($cs | Where-Object {$_.metadata.network -eq 'udp'}).Count;direct=@($cs | Where-Object {$_.chains -contains 'DIRECT'}).Count;totalUpload=$live.uploadTotal;totalDownload=$live.downloadTotal};$failures=0}catch{$failures++;$health=@{Healthy=$false;Reasons=@('Unable to verify Mihomo and gateway: '+$_.Exception.Message)};$metrics=@{}}
+   $lastPoll=Get-Date
+   if($health.Healthy){$healthFailures=0}else{$healthFailures++;if($healthFailures -ge 2){throw ('Gateway path failed verification: '+($health.Reasons -join ' '))}}
+   foreach($key in $metrics.Keys){$extra[$key]=$metrics[$key]}
+   $extra.gatewayHealthy=[bool]$health.Healthy;$extra.internetVerified=$false
    [IO.File]::AppendAllText((Join-Path $session 'metrics.jsonl'),([X2Switch.Json]::Write(($extra+@{time=(Get-Date).ToString('o')}))+"`n"),[Text.UTF8Encoding]::new($false))
   }
-  Status 'running' 'Gateway running. Game and NAT results require client testing.' $extra
+  foreach($key in $metrics.Keys){$extra[$key]=$metrics[$key]}
+  $extra.gatewayHealthy=[bool]$health.Healthy;$extra.internetVerified=$false
+  if($health.Healthy){Status 'running' 'Local gateway verified. Internet and game access require client testing.' $extra}else{Status 'degraded' ($health.Reasons -join ' ') $extra}
   Start-Sleep -Seconds 3
  }
 } catch {
  $failure=$_.Exception.Message
- try{Event ($failure+' '+$_.ScriptStackTrace);Status 'error' $failure}catch{}
+ try{Event ($failure+' '+$_.ScriptStackTrace);Status $(if($changed -and $backup){'failing'}else{'error'}) $failure}catch{}
 } finally {
  if($changed -and $backup){
   Status 'restoring' 'Restoring the original network and proxy state.'
